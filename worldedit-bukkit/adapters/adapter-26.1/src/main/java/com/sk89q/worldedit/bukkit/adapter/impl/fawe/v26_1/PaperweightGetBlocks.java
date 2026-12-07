@@ -79,9 +79,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -333,6 +335,16 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
     @Override
     public CompletableFuture<LevelChunk> ensureLoaded(ServerLevel nmsWorld) {
         return PaperweightPlatformAdapter.ensureLoaded(nmsWorld, chunkX, chunkZ);
+    }
+
+    @Override
+    protected <V> Future<V> syncChunkTask(Callable<V> task) throws Exception {
+        if (!FoliaSupport.isFolia()) {
+            return super.syncChunkTask(task);
+        }
+        FutureTask<V> future = new FutureTask<>(task);
+        PaperweightPlatformAdapter.task(future, serverLevel, chunkX, chunkZ);
+        return future;
     }
 
     @Override
