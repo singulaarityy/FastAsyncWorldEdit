@@ -162,7 +162,9 @@ public class FoliaTaskManager extends TaskManager {
         }
         ensureOffTickThread();
         FutureTask<T> task = new FutureTask<>(supplier::get);
-        adapt.getScheduler().execute(WorldEditPlugin.getInstance(), task, null, 0);
+        if (!adapt.getScheduler().execute(WorldEditPlugin.getInstance(), task, () -> task.cancel(false), 1L)) {
+            task.cancel(false);
+        }
         try {
             return task.get();
         } catch (InterruptedException | ExecutionException e) {
@@ -175,6 +177,7 @@ public class FoliaTaskManager extends TaskManager {
         if (isGlobalTickThread()) {
             return supplier.get();
         }
+        ensureOffTickThread();
         FutureTask<T> task = new FutureTask<>(supplier::get);
         Bukkit.getGlobalRegionScheduler().run(WorldEditPlugin.getInstance(), asConsumer(task));
         try {

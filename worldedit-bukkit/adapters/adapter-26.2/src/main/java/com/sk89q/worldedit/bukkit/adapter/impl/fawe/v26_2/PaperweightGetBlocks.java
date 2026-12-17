@@ -48,10 +48,9 @@ import net.minecraft.world.level.block.entity.BeaconBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
-import net.minecraft.world.level.chunk.HashMapPalette;
+import net.minecraft.world.level.chunk.GlobalPalette;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.LinearPalette;
 import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
@@ -367,38 +366,42 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
             }
             copies.put(copyKey, copy);
         }
-        // Remove existing tiles. Create a copy so that we can remove blocks
-        Map<BlockPos, BlockEntity> chunkTiles = new HashMap<>(nmsChunk.getBlockEntities());
-        List<BlockEntity> beacons = null;
-        if (!chunkTiles.isEmpty()) {
-            for (Map.Entry<BlockPos, BlockEntity> entry : chunkTiles.entrySet()) {
-                final BlockPos pos = entry.getKey();
-                final int lx = pos.getX() & 15;
-                final int ly = pos.getY();
-                final int lz = pos.getZ() & 15;
-                final int layer = ly >> 4;
-                if (!set.hasSection(layer)) {
-                    continue;
-                }
-
-                int ordinal = set.getBlock(lx, ly, lz).getOrdinal();
-                if (ordinal != BlockTypesCache.ReservedIDs.__RESERVED__) {
-                    BlockEntity tile = entry.getValue();
-                    if (PaperSupport.isPaper() && tile instanceof BeaconBlockEntity) {
-                        if (beacons == null) {
-                            beacons = new ArrayList<>();
-                        }
-                        beacons.add(tile);
-                        PaperweightPlatformAdapter.removeBeacon(tile, nmsChunk);
+        //TODO: optimise
+        List<BlockEntity> beacons = TaskManager.taskManager().syncAt(() -> {
+            // Remove existing tiles. Create a copy so that we can remove blocks
+            Map<BlockPos, BlockEntity> chunkTiles = new HashMap<>(nmsChunk.getBlockEntities());
+            List<BlockEntity> beaconEntities = null;
+            if (!chunkTiles.isEmpty()) {
+                for (Map.Entry<BlockPos, BlockEntity> entry : chunkTiles.entrySet()) {
+                    final BlockPos pos = entry.getKey();
+                    final int lx = pos.getX() & 15;
+                    final int ly = pos.getY();
+                    final int lz = pos.getZ() & 15;
+                    final int layer = ly >> 4;
+                    if (!set.hasSection(layer)) {
                         continue;
                     }
-                    nmsChunk.removeBlockEntity(tile.getBlockPos());
-                    if (createCopy) {
-                        copy.storeTile(tile);
+
+                    int ordinal = set.getBlock(lx, ly, lz).getOrdinal();
+                    if (ordinal != BlockTypesCache.ReservedIDs.__RESERVED__) {
+                        BlockEntity tile = entry.getValue();
+                        if (PaperSupport.isPaper() && tile instanceof BeaconBlockEntity) {
+                            if (beaconEntities == null) {
+                                beaconEntities = new ArrayList<>();
+                            }
+                            beaconEntities.add(tile);
+                            PaperweightPlatformAdapter.removeBeacon(tile, nmsChunk);
+                            continue;
+                        }
+                        nmsChunk.removeBlockEntity(tile.getBlockPos());
+                        if (createCopy) {
+                            copy.storeTile(tile);
+                        }
                     }
                 }
             }
-        }
+            return beaconEntities;
+        }, BukkitAdapter.adapt(serverLevel.getWorld()), chunkX, chunkZ);
         final BiomeType[][] biomes = set.getBiomes();
 
         int bitMask = 0;
@@ -543,25 +546,35 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                     synchronized (lock) {
                         lock.acquire(); // Wait until we have the lock
                         lock.release();
+                        // Lock order: a section's lock (sectionLocks[i]) comes before sectionLock. Readers take them in
+                        // that order (CharBlocks EMPTY.get -> update -> getSections). reset() takes every section's lock,
+                        // so calling it while holding sectionLock deadlocks against a reader. Defer it until after unlock.
+                        boolean resetAll = false;
                         try {
                             sectionLock.writeLock().lock();
                             if (this.getChunk() != nmsChunk) {
                                 this.levelChunk = nmsChunk;
                                 this.sections = null;
-                                this.reset();
+                                resetAll = true;
                             } else if (existingSection != getSections(false)[getSectionIndex]) {
                                 this.sections[getSectionIndex] = existingSection;
-                                this.reset();
+                                resetAll = true;
                             } else if (!Arrays.equals(
                                     update(getSectionIndex, new char[4096], true),
                                     load(layerNo)
                             )) {
+                                // Safe under sectionLock: it only takes this section's lock, which we already hold.
                                 this.reset(layerNo);
                         /*} else if (lock.isModified()) {
                             this.reset(layerNo);*/
                             }
                         } finally {
                             sectionLock.writeLock().unlock();
+                        }
+                        // Deferred from above: sectionLock is released, so taking every section's lock here is safe.
+                        // Still runs before newChunkSection(this::load, ...) reads the cache below.
+                        if (resetAll) {
+                            this.reset();
                         }
 
                         PalettedContainer<Holder<Biome>> biomeData = setBiomesToPalettedContainer(
@@ -800,13 +813,16 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
             char[] arr,
             int layer
     ) {
+        // reset() takes every section's lock, and a section's lock must come before sectionLock (see internalCall).
+        // Defer it until sectionLock is released to avoid deadlocking against a reader.
+        boolean resetAll = false;
         try {
             sectionLock.writeLock().lock();
             if (this.getChunk() != nmsChunk) {
                 this.levelChunk = nmsChunk;
                 this.sections = new LevelChunkSection[chunkSections.length];
                 System.arraycopy(chunkSections, 0, this.sections, 0, chunkSections.length);
-                this.reset();
+                resetAll = true;
             }
             if (this.sections == null) {
                 this.sections = new LevelChunkSection[chunkSections.length];
@@ -818,6 +834,10 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
             }
         } finally {
             sectionLock.writeLock().unlock();
+        }
+        // Deferred reset (see above). Must run before blocks[layer] is set, or it would clear the new array.
+        if (resetAll) {
+            this.reset();
         }
         this.blocks[layer] = arr;
     }
@@ -875,7 +895,7 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                 new BitArrayUnstretched(bitsPerEntry, 4096, blockStates).toRaw(data);
 
                 int num_palette;
-                if (palette instanceof LinearPalette || palette instanceof HashMapPalette) {
+                if (!(palette instanceof GlobalPalette)) {
                     num_palette = palette.getSize();
                 } else {
                     // The section's palette is the global block palette.
@@ -1052,11 +1072,13 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                     blockLight = new DataLayer[getSectionCount()];
                     sections = null;
                     levelChunk = null;
-                    return super.trim(true);
                 }
             } finally {
                 sectionLock.writeLock().unlock();
             }
+            // super.trim(true) takes every section's lock, and a section's lock must come before sectionLock (see
+            // internalCall). Run it after sectionLock is released to avoid deadlocking against a reader.
+            return super.trim(true);
         }
         synchronized (this) {
             for (int i = getMinSectionPosition(); i <= getMaxSectionPosition(); i++) {
@@ -1073,7 +1095,7 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             dataObject);
                     int paletteSize;
 
-                    if (palette instanceof LinearPalette || palette instanceof HashMapPalette) {
+                    if (!(palette instanceof GlobalPalette)) {
                         paletteSize = palette.getSize();
                     } else {
                         super.trim(false, i);

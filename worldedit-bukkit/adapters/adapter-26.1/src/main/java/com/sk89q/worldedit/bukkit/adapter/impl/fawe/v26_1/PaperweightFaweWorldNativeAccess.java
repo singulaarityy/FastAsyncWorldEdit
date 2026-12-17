@@ -119,8 +119,8 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         boolean nextTick = false;
         int currentTick = 0;
         if (!FoliaSupport.isFolia()) {
-            currentTick = MinecraftServer.currentTick;
-            nextTick = lastTick.get() > currentTick;
+            currentTick = Bukkit.getCurrentTick();
+            nextTick = lastTick.get() != currentTick;
         }
         if (nextTick || cachedChanges.size() >= 1024) {
             if (nextTick) {
@@ -303,7 +303,8 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         allChunks.addAll(toSend);
 
         World bukkitWorld = getLevel().getWorld();
-        List<CompletableFuture<Void>> futures = async ? null : new ArrayList<>(allChunks.size());
+        boolean dispatchOnly = async || FoliaSupport.isTickThread();
+        List<CompletableFuture<Void>> futures = dispatchOnly ? null : new ArrayList<>(allChunks.size());
 
         for (IntPair chunkPos : allChunks) {
             List<CachedChange> chunkChanges = byChunk.get(chunkPos);
@@ -323,7 +324,7 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
 
             if (Bukkit.isOwnedByCurrentRegion(bukkitWorld, chunkPos.x(), chunkPos.z())) {
                 action.run();
-            } else if (async) {
+            } else if (dispatchOnly) {
                 Bukkit.getRegionScheduler().run(
                         WorldEditPlugin.getInstance(),
                         bukkitWorld,

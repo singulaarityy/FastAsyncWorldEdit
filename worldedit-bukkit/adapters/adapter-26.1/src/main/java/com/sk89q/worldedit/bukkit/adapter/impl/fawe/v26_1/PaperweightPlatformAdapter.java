@@ -293,7 +293,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 );
             }
         }
-        return CompletableFuture.supplyAsync(() -> TaskManager.taskManager().sync(() -> serverLevel.getChunk(chunkX, chunkZ)));
+        return CompletableFuture.supplyAsync(() -> TaskManager.taskManager().syncAt(() -> serverLevel.getChunk(chunkX, chunkZ), BukkitAdapter.adapt(serverLevel.getWorld()), chunkX, chunkZ));
     }
 
     private static LevelChunk toLevelChunk(Chunk chunk) {
@@ -306,7 +306,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
             if (nmsChunk != null) {
                 return nmsChunk;
             }
-            if (Fawe.isMainThread()) {
+            if (FoliaSupport.isFolia() ? Bukkit.isOwnedByCurrentRegion(serverLevel.getWorld(), chunkX, chunkZ) : Fawe.isMainThread()) {
                 return serverLevel.getChunk(chunkX, chunkZ);
             }
             return null;
@@ -322,7 +322,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 return nmsChunk;
             }
             // Avoid "async" methods from the main thread.
-            if (Fawe.isMainThread()) {
+            if (FoliaSupport.isFolia() ? Bukkit.isOwnedByCurrentRegion(serverLevel.getWorld(), chunkX, chunkZ) : Fawe.isMainThread()) {
                 return serverLevel.getChunk(chunkX, chunkZ);
             }
             return null;
@@ -335,7 +335,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 .getChunkSource()
                 .addTicketWithRadius(ChunkHolderManager.UNLOAD_COOLDOWN, new ChunkPos(chunkX, chunkZ), 0);
         if (FoliaSupport.isFolia()) {
-            addChunkTicket.run();
+            task(addChunkTicket, serverLevel, chunkX, chunkZ);
             return;
         }
         io.papermc.paper.util.MCUtil.MAIN_EXECUTOR.execute(addChunkTicket);
